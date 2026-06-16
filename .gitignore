@@ -1,0 +1,51 @@
+# Dependencies
+node_modules
+
+# Build / cache
+.turbo
+dist
+build
+coverage
+*.tsbuildinfo
+
+# Claude Code / agent internals (local only, never pushed)
+.claude/
+.agents/
+
+# Secrets & credentials (never push these)
+.env
+.env.*
+!.env.example
+*Credentials*.pdf
+/multi clinic cred and setup
+
+# Scratch/dev scripts (one-off local debug scripts)
+/fix.js
+/fix2.js
+/fix4.js
+/fix5.js
+/fix6.js
+/fix7.js
+/fix-audit.js
+
+# Planning / walkthrough docs generated during sessions (local working notes)
+/backend_architecture.md
+/backend_trust_validation.md
+/clinic_os_*.md
+/critical_path_analysis.md
+/implementation_plan.md
+/integration-analysis.md
+/mock_audit_report.md
+/phase2_validation_report.md
+/qa_findings.md
+/task.md
+/walkthrough.md
+/RBE-RFE implementation_plan
+/architecture_audit backend
+/Clinic Os Final Walkthrough.pdf
+/How to run clinic os.png
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log

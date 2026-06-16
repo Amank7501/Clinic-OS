@@ -1,0 +1,1400 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Clinic OS — Production Database Schema
+// Phase 1B v1.0.0
+//
+// PostgreSQL via Prisma ORM
+// Architecture: Multi-tenant modular monolith
+// Tenant isolation: Row-level via clinicId (mandatory on all clinic-owned entities)
+// ─────────────────────────────────────────────────────────────────────────────
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ENUMS
+// ═════════════════════════════════════════════════════════════════════════════
+
+// ── Identity & Tenant ────────────────────────────────────────────────────────
+
+enum ClinicRole {
+  CLINIC_OWNER
+  ADMIN
+  RECEPTIONIST
+  DOCTOR
+}
+
+enum MemberStatus {
+  INVITED // invite sent, not yet accepted
+  ACTIVE // active member
+  INACTIVE // manually deactivated (not revoked, just paused)
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
+enum ClinicStatus {
+  TRIAL
+  ACTIVE
+  GRACE_PERIOD // payment overdue — 7-day window before suspension
+  SUSPENDED // read-only access, no new appointments
+  CANCELLED // deliberately cancelled by owner
+}
+
+// ── Patient ──────────────────────────────────────────────────────────────────
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+  PREFER_NOT_TO_SAY
+}
+
+enum BloodGroup {
+  A_POSITIVE
+  A_NEGATIVE
+  B_POSITIVE
+  B_NEGATIVE
+  AB_POSITIVE
+  AB_NEGATIVE
+  O_POSITIVE
+  O_NEGATIVE
+  UNKNOWN
+}
+
+// ── Operations ───────────────────────────────────────────────────────────────
+
+enum DayOfWeek {
+  MONDAY
+  TUESDAY
+  WEDNESDAY
+  THURSDAY
+  FRIDAY
+  SATURDAY
+  SUNDAY
+}
+
+enum AppointmentStatus {
+  SCHEDULED
+  CHECKED_IN
+  IN_CONSULTATION
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+enum AppointmentType {
+  REGULAR
+  FOLLOW_UP // generated from a FollowUp record
+  WALK_IN
+  EMERGENCY
+}
+
+enum QueueStatus {
+  WAITING // checked in, waiting to be called
+  CALLED // receptionist called patient
+  IN_ROOM // patient is with doctor
+  COMPLETED // consultation done
+  SKIPPED // patient didn't respond when called
+  ABSENT // patient didn't show up
+}
+
+// ── Clinical ─────────────────────────────────────────────────────────────────
+
+enum ConsultationStatus {
+  DRAFT // in progress — doctor still editing
+  COMPLETED // finalized by doctor
+  AMENDED // modified after 24h lock (via ConsultationAmendment)
+}
+
+enum FollowUpStatus {
+  SCHEDULED // created, awaiting reminder dispatch
+  REMINDER_SENT // at least one reminder sent
+  COMPLETED // patient attended the follow-up appointment
+  MISSED // scheduled date passed, patient did not return
+  CANCELLED // cancelled by doctor or patient
+  NOT_REQUIRED // explicit intent recorded: no follow-up needed
+}
+
+// ── Financial ────────────────────────────────────────────────────────────────
+
+enum InvoiceStatus {
+  DRAFT // being built by receptionist
+  ISSUED // handed to patient — no payment yet
+  PARTIALLY_PAID // some payment received
+  PAID // fully settled
+  VOID // cancelled/written off (credit note issued)
+  REFUNDED // payment refunded
+}
+
+enum AdjustmentType {
+  STAFF_COURTESY
+  CORRECTION
+  PROMOTIONAL
+  OTHER
+}
+
+enum FeeServiceType {
+  CONSULTATION
+  PROCEDURE
+  INVESTIGATION
+  MEDICINE
+  OTHER
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  UPI
+  BANK_TRANSFER
+  ONLINE // future payment gateway
+  PENDING // payment promised but not yet collected
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+// ── Communication ────────────────────────────────────────────────────────────
+
+enum ReminderChannel {
+  WHATSAPP
+  SMS
+  EMAIL
+  RECEPTIONIST_CALL
+}
+
+enum ReminderStatus {
+  PENDING // scheduled, not yet dispatched
+  PROCESSING // currently being dispatched by worker
+  DELIVERED // confirmed delivered
+  FAILED // delivery failed — will retry
+  DEAD_LETTER // max retries exhausted
+  CANCELLED // cancelled before dispatch (e.g., appointment cancelled)
+  SKIPPED // patient opted out
+}
+
+enum MessageStatus {
+  QUEUED
+  SENT // handed to provider
+  DELIVERED // provider confirmed delivery
+  READ // read receipt (WhatsApp only)
+  FAILED
+  BOUNCED
+}
+
+enum NotificationEventType {
+  APPOINTMENT_CONFIRMATION
+  APPOINTMENT_REMINDER_24H
+  APPOINTMENT_REMINDER_1H
+  FOLLOW_UP_REMINDER
+  PRESCRIPTION_SUMMARY
+  WELCOME_MESSAGE
+  PAYMENT_RECEIPT
+  SUBSCRIPTION_EXPIRY_WARNING
+  SUBSCRIPTION_SUSPENDED
+}
+
+// ── Subscription ─────────────────────────────────────────────────────────────
+
+enum PlanTier {
+  STARTER
+  GROWTH
+  SCALE
+}
+
+enum SubscriptionStatus {
+  TRIAL
+  ACTIVE
+  GRACE_PERIOD
+  SUSPENDED
+  CANCELLED
+  EXPIRED
+}
+
+// ── Platform ─────────────────────────────────────────────────────────────────
+
+enum AdminRole {
+  SUPER_ADMIN // full platform access
+  SUPPORT // read-only clinic access + support actions
+  BILLING_ADMIN // subscription + billing management only
+}
+
+enum OutboxStatus {
+  PENDING
+  PROCESSING
+  DELIVERED
+  FAILED
+  DEAD_LETTER
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DOMAIN: IDENTITY
+// ═════════════════════════════════════════════════════════════════════════════
+
+model User {
+  id              String    @id @default(uuid())
+  email           String    @unique
+  phone           String?
+  firstName       String
+  lastName        String
+  passwordHash    String
+  isEmailVerified Boolean   @default(false)
+  isPhoneVerified Boolean   @default(false)
+  avatarUrl       String?
+  lastLoginAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  // Relations
+  clinicMembers   ClinicMember[]
+  refreshSessions RefreshSession[]
+
+  @@index([email])
+  @@index([phone])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+model RefreshSession {
+  id         String    @id @default(uuid())
+  userId     String
+  tokenHash  String    @unique // bcrypt hash of the refresh token
+  deviceInfo String? // browser/OS fingerprint for display
+  ipAddress  String?
+  userAgent  String?
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tokenHash])
+  @@index([expiresAt])
+  @@map("refresh_sessions")
+}
+
+model InviteToken {
+  id          String     @id @default(uuid())
+  clinicId    String
+  email       String
+  role        ClinicRole
+  invitedById String // userId of the person who sent the invite
+  token       String     @unique // UUID token embedded in the invite link
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime   @default(now())
+
+  clinic Clinic @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+
+  @@index([token])
+  @@index([clinicId, email])
+  @@index([expiresAt])
+  @@map("invite_tokens")
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DOMAIN: TENANT
+// ═════════════════════════════════════════════════════════════════════════════
+
+model Clinic {
+  id             String       @id @default(uuid())
+  name           String
+  slug           String       @unique // URL-safe identifier: "apollo-senapati-rd"
+  registrationNo String? // Medical establishment registration
+  address        String?
+  city           String?
+  state          String?
+  pincode        String?
+  country        String       @default("IN")
+  phone          String?
+  email          String?
+  website        String?
+  logoUrl        String?
+  status         ClinicStatus @default(TRIAL)
+  championId   String?        // Named Clinic Champion required for go-live
+  readiness    ClinicReadiness?
+  incidents    Incident[]
+  syncBacks    SyncBackProcedure[]
+  pilot        ClinicPilot?
+  referrals    Referral[]
+  timezone       String       @default("Asia/Kolkata")
+  currency       String       @default("INR")
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deletedAt      DateTime? // Super Admin only
+
+  // Relations
+  members                 ClinicMember[]
+  settings                ClinicSettings?
+  inviteTokens            InviteToken[]
+  doctorProfiles          DoctorProfile[]
+  doctorAvailabilities    DoctorAvailability[]
+  availabilityOverrides   AvailabilityOverride[]
+  patients                Patient[]
+  appointments            Appointment[]
+  queueEntries            QueueEntry[]
+  consultations           Consultation[]
+  prescriptions           Prescription[]
+  followUps               FollowUp[]
+  invoices                Invoice[]
+  payments                Payment[]
+  feeTemplates            FeeTemplate[]
+  notificationTemplates   NotificationTemplate[]
+  reminderJobs            ReminderJob[]
+  messageLogs             MessageLog[]
+  auditLogs               AuditLog[]
+  subscription            ClinicSubscription?
+  featureFlags            ClinicFeatureFlag[]
+  paymentTransactions     PaymentTransaction[]
+  ClinicDailyQueueCounter ClinicDailyQueueCounter[]
+
+  @@index([slug])
+  @@index([status])
+  @@index([deletedAt])
+  @@map("clinics")
+}
+
+model ClinicMember {
+  id        String       @id @default(uuid())
+  clinicId  String
+  userId    String
+  role      ClinicRole
+  status    MemberStatus @default(INVITED)
+  joinedAt  DateTime?
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  deletedAt DateTime? // soft-delete on revocation
+
+  // Relations
+  clinic        Clinic         @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  doctorProfile DoctorProfile?
+
+  // Invariant: one membership per user per clinic
+  @@unique([userId, clinicId])
+  @@index([clinicId, status])
+  @@index([clinicId, role])
+  @@index([userId])
+  @@index([clinicId, deletedAt])
+  @@map("clinic_members")
+}
+
+model ClinicSettings {
+  id                            String      @id @default(uuid())
+  clinicId                      String      @unique
+  defaultConsultationFee        Decimal?    @db.Decimal(10, 2)
+  slotDurationMinutes           Int         @default(15)
+  appointmentBufferMinutes      Int         @default(0) // gap between slots
+  maxDailyAppointmentsPerDoctor Int? // null = unlimited
+  allowWalkIns                  Boolean     @default(true)
+  enableReminders               Boolean     @default(true)
+  reminderHoursBefore           Int[]       @default([24, 1])
+  workingDays                   DayOfWeek[]
+  openingTime                   DateTime    @db.Time(0)
+  closingTime                   DateTime    @db.Time(0)
+  updatedAt                     DateTime    @updatedAt
+
+  clinic Clinic @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+
+  @@map("clinic_settings")
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DOMAIN: DOCTOR CONTEXT (per-clinic doctor profile)
+// ═════════════════════════════════════════════════════════════════════════════
+
+model DoctorProfile {
+  id              String    @id @default(uuid())
+  clinicId        String
+  userId          String // references User.id (for joins)
+  memberId        String    @unique // 1:1 with ClinicMember lifecycle
+  specialization  String?
+  qualifications  String[] // ["MBBS", "MD"]
+  registrationNo  String? // Medical council registration number
+  consultationFee Decimal?  @db.Decimal(10, 2) // overrides ClinicSettings.defaultFee
+  bio             String?   @db.Text
+  signatureUrl    String? // For prescription PDF signature block
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  // Relations
+  clinic Clinic       @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  member ClinicMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+
+  // One profile per doctor per clinic — enforced at both schema and service layer
+  @@unique([userId, clinicId])
+  @@index([clinicId])
+  @@index([clinicId, deletedAt])
+  @@map("doctor_profiles")
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DOMAIN: PATIENT
+// ═════════════════════════════════════════════════════════════════════════════
+
+model Patient {
+  id               String      @id @default(uuid())
+  clinicId         String
+  fullName         String
+  phone            String
+  email            String?
+  dateOfBirth      DateTime?   @db.Date
+  gender           Gender?
+  bloodGroup       BloodGroup?
+  address          String?
+  city             String?
+  emergencyContact String? // Name of emergency contact
+  emergencyPhone   String?
+  notes            String?     @db.Text // Internal clinic notes
+  isActive         Boolean     @default(true)
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+  deletedAt        DateTime?
+
+  // Relations: Patient belongs to Clinic — NOT to Doctor
+  clinic        Clinic         @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  appointments  Appointment[]
+  invoices      Invoice[]
+  prescriptions Prescription[]
+  followUps     FollowUp[]
+  reminderJobs  ReminderJob[]
+  vitalRecords  VitalRecord[]
+
+  // Note: same phone can exist in multiple clinics (no global unique on phone)
+  @@index([clinicId])
+  @@index([clinicId, phone]) // Receptionist lookup by phone — primary search
+  @@index([clinicId, fullName]) // Receptionist lookup by name
+  @@index([clinicId, deletedAt])
+  @@map("patients")
+}
+
+model VitalRecord {
+  id           String   @id @default(uuid())
+  clinicId     String
+  patientId    String
+  recordedAt   DateTime @default(now())
+  recordedById String // userId of doctor/nurse who recorded
+  weight       Decimal? @db.Decimal(5, 2) // kg
+  height       Decimal? @db.Decimal(5, 2) // cm
+  bpSystolic   Int? // mmHg
+  bpDiastolic  Int? // mmHg
+  heartRate    Int? // bpm
+  temperature  Decimal? @db.Decimal(4, 1) // Celsius
+  oxygenSat    Decimal? @db.Decimal(4, 1) // SpO2 %
+  bloodGlucose Decimal? @db.Decimal(6, 2) // mg/dL
+  notes        String?
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Restrict)
+
+  // Append-only — no delete, no soft-delete
+  @@index([clinicId, patientId])
+  @@index([clinicId, recordedAt])
+  @@map("vital_records")
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DOMAIN: OPERATIONS (Scheduling + Queue)
+// ═════════════════════════════════════════════════════════════════════════════
+
+model DoctorAvailability {
+  id                  String    @id @default(uuid())
+  clinicId            String
+  doctorId            String // User.id of the doctor
+  dayOfWeek           DayOfWeek
+  startTime           DateTime  @db.Time(0)
+  endTime             DateTime  @db.Time(0)
+  slotDurationMinutes Int       @default(15)
+  maxSlots            Int? // null = derived from (endTime - startTime) / slotDurationMinutes
+  isActive            Boolean   @default(true)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  clinic Clinic @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+
+  // Unique: no two schedule windows with same start for the same doctor on the same day
+  @@unique([clinicId, doctorId, dayOfWeek, startTime])
+  @@index([clinicId, doctorId])
+  @@index([clinicId, doctorId, dayOfWeek])
+  @@map("doctor_availabilities")
+}
+
+model AvailabilityOverride {
+  id        String    @id @default(uuid())
+  clinicId  String
+  doctorId  String // User.id
+  date      DateTime  @db.Date
+  isBlocked Boolean   @default(true) // true = blocked/leave; false = special day hours
+  startTime DateTime? @db.Time(0)
+  endTime   DateTime? @db.Time(0)
+  reason    String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  clinic Clinic @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+
+  @@index([clinicId, doctorId, date])
+  @@map("availability_overrides")
+}
+
+model Appointment {
+  id               String            @id @default(uuid())
+  clinicId         String
+  patientId        String
+  doctorId         String // User.id of the doctor
+  scheduledAt      DateTime
+  endsAt           DateTime? // scheduledAt + slotDurationMinutes (derived, stored for query efficiency)
+  status           AppointmentStatus @default(SCHEDULED)
+  type             AppointmentType   @default(REGULAR)
+  chiefComplaint   String? // chief reason for visit
+  notes            String?           @db.Text
+  cancelReason     String?
+  cancelledAt      DateTime?
+  cancelledById    String? // User.id
+  bookedById       String // User.id of receptionist/owner who booked
+  sourceFollowUpId String? // FollowUp.id if this appointment was booked from a follow-up
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  deletedAt        DateTime?
+
+  // Relations
+  clinic         Clinic        @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  patient        Patient       @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  sourceFollowUp FollowUp?     @relation("FollowUpAppointment", fields: [sourceFollowUpId], references: [id])
+  consultation   Consultation?
+  queueEntry     QueueEntry?
+  invoices       Invoice[]
+
+  @@index([clinicId, scheduledAt]) // Daily calendar query
+  @@index([clinicId, doctorId, scheduledAt]) // Doctor schedule + conflict check
+  @@index([clinicId, patientId]) // Patient history
+  @@index([clinicId, status])
+  @@index([clinicId, deletedAt])
+  @@map("appointments")
+}
+
+model ClinicDailyQueueCounter {
+  id            String   @id @default(uuid())
+  clinicId      String
+  doctorId      String
+  date          DateTime @db.Date
+  currentNumber Int      @default(0)
+
+  clinic Clinic @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+
+  @@unique([clinicId, doctorId, date])
+  @@map("clinic_daily_queue_counters")
+}
+
+model QueueEntry {
+  id            String      @id @default(uuid())
+  clinicId      String
+  appointmentId String      @unique // one queue entry per appointment
+  queueDate     DateTime    @db.Date
+  tokenNumber   Int // sequential display number: "Token 7"
+  position      Int // current queue position (mutable — reordering allowed)
+  status        QueueStatus @default(WAITING)
+  checkedInAt   DateTime?
+  calledAt      DateTime?
+  enteredRoomAt DateTime?
+  completedAt   DateTime?
+  isWalkIn      Boolean     @default(false)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  // Relations
+  clinic      Clinic      @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+
+  @@unique([clinicId, queueDate, tokenNumber]) // unique token per clinic per day
+  @@index([clinicId, queueDate, status]) // primary queue read
+  @@index([clinicId, queueDate, position]) // ordered queue display
+  @@map("queue_entries")
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DOMAIN: CONSULTATION
+// ═════════════════════════════════════════════════════════════════════════════
+
+model Consultation {
+  id            String             @id @default(uuid())
+  clinicId      String
+  appointmentId String             @unique // one consultation per appointment
+  doctorId      String // User.id
+  patientId     String // denormalized for direct query without join
+  status        ConsultationStatus @default(DRAFT)
+  symptoms      String?            @db.Text
+  examination   String?            @db.Text
+  diagnosis     String?            @db.Text
+  advice        String?            @db.Text
+  notes         String?            @db.Text // internal doctor notes
+  lockedAt      DateTime? // set 24h after COMPLETED — triggers immutability
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+  deletedAt     DateTime?
+
+  // Relations
+  clinic        Clinic                  @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  appointment   Appointment             @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+  prescriptions Prescription[]
+  followUps     FollowUp[]
+  amendments    ConsultationAmendment[]
+
+  @@index([clinicId, patientId]) // Patient medical history
+  @@index([clinicId, doctorId])
+  @@index([clinicId, status])
+  @@index([clinicId, deletedAt])
+  @@map("consultations")
+}
+
+model ConsultationAmendment {
+  id             String   @id @default(uuid())
+  consultationId String
+  clinicId       String // denormalized for audit queries
+  amendedById    String // User.id of the doctor who amended
+  reason         String // mandatory justification
+  fieldName      String // which field was changed: "diagnosis", "advice", etc.
+  oldValue       String?  @db.Text
+  newValue       String?  @db.Text
+  createdAt      DateTime @default(now())
+  // No updatedAt — append-only
+
+  consultation Consultation @relation(fields: [consultationId], references: [id], onDelete: Restrict)
+
+  @@index([consultationId])
+  @@index([clinicId, createdAt])
+  @@map("consultation_amendments")
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DOMAIN: PRESCRIPTION
+// ═════════════════════════════════════════════════════════════════════════════
+
+model Prescription {
+  id             String    @id @default(uuid())
+  clinicId       String
+  consultationId String
+  patientId      String // denormalized for direct patient history query
+  doctorId       String // User.id
+  notes          String?   @db.Text // general prescription instructions
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
+
+  // Relations
+  clinic       Clinic             @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  consultation Consultation       @relation(fields: [consultationId], references: [id], onDelete: Restrict)
+  patient      Patient            @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  items        PrescriptionItem[]
+
+  @@index([clinicId, consultationId])
+  @@index([clinicId, patientId])
+  @@index([clinicId, doctorId])
+  @@index([clinicId, deletedAt])
+  @@map("prescriptions")
+}
+
+model PrescriptionItem {
+  id             String   @id @default(uuid())
+  prescriptionId String
+  medicineName   String
+  dosage         String // "500mg", "10ml"
+  frequency      String // "Twice daily", "Three times a day"
+  duration       String // "5 days", "2 weeks", "Ongoing"
+  route          String? // "Oral", "Topical", "Intravenous"
+  instructions   String? // "Take after food", "Avoid dairy"
+  quantity       Int? // number of units to dispense
+  sortOrder      Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  prescription Prescription @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
+
+  @@index([prescriptionId])
+  @@map("prescription_items")
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DOMAIN: FOLLOW-UP (Core Product Moat)
+// ═════════════════════════════════════════════════════════════════════════════
+
+model FollowUp {
+  id                 String         @id @default(uuid())
+  clinicId           String
+  consultationId     String
+  patientId          String // denormalized for reminder worker queries
+  doctorId           String // User.id — doctor who set the follow-up
+  scheduledFor       DateTime       @db.Date // date patient should return
+  status             FollowUpStatus @default(SCHEDULED)
+  notes              String?
+  assignedTo         String? // Receptionist holding accountability
+  outcomeHistory     Json? // Embedded log of callback attempts & outcomes        @db.Text // instructions for patient (shown in reminder)
+  reminderDaysBefore Int[]          @default([3, 1]) // days before scheduledFor to send reminders
+  lastReminderSentAt DateTime? // idempotency: track last reminder dispatch
+  completedAt        DateTime? // when patient attends the follow-up appointment
+  cancelledAt        DateTime?
+  cancelReason       String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  // Relations
+  clinic               Clinic        @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  consultation         Consultation  @relation(fields: [consultationId], references: [id], onDelete: Restrict)
+  patient              Patient       @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  reminderJobs         ReminderJob[]
+  // Reverse: appointments booked as a result of this follow-up
+  followUpAppointments Appointment[] @relation("FollowUpAppointment")
+
+  @@index([clinicId, scheduledFor]) // worker: upcoming follow-ups
+  @@index([clinicId, patientId])
+  @@index([clinicId, status])
+  @@index([clinicId, doctorId])
+  @@map("follow_ups")
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DOMAIN: FINANCIAL (Patient Billing — NOT SaaS billing)
+// ═════════════════════════════════════════════════════════════════════════════
+
+model Invoice {
+  id                String        @id @default(uuid())
+  clinicId          String
+  patientId         String
+  appointmentId     String
+  invoiceNumber     String // INV-2024-00001 (app-generated, clinic-unique)
+  status            InvoiceStatus @default(DRAFT)
+  subtotal          Decimal       @db.Decimal(10, 2)
+  taxAmount         Decimal       @default(0) @db.Decimal(10, 2)
+  discountAmount    Decimal       @default(0) @db.Decimal(10, 2)
+  totalAmount       Decimal       @db.Decimal(10, 2)
+  paidAmount        Decimal       @default(0) @db.Decimal(10, 2)
+  outstandingAmount Decimal       @db.Decimal(10, 2) // computed: totalAmount - paidAmount
+  notes             String?
+  isPrimary         Boolean       @default(true) // primary invoice vs procedure add-on
+  lockedAt          DateTime? // set on first payment — triggers immutability
+  voidedAt          DateTime?
+  voidedById        String? // User.id
+  voidReason        String?
+  createdById       String // User.id of receptionist who generated
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  // Relations
+  clinic      Clinic              @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  patient     Patient             @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  appointment Appointment         @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+  items       InvoiceItem[]
+  payments    Payment[]
+  adjustments InvoiceAdjustment[]
+
+  @@unique([clinicId, invoiceNumber])
+  @@index([clinicId, patientId])
+  @@index([clinicId, appointmentId])
+  @@index([clinicId, status])
+  @@index([clinicId, createdAt]) // financial reporting
+  @@map("invoices")
+}
+
+model InvoiceItem {
+  id          String         @id @default(uuid())
+  invoiceId   String
+  description String
+  serviceType FeeServiceType
+  quantity    Int            @default(1)
+  unitPrice   Decimal        @db.Decimal(10, 2)
+  totalPrice  Decimal        @db.Decimal(10, 2) // quantity * unitPrice
+  sortOrder   Int            @default(0)
+  createdAt   DateTime       @default(now())
+  // No updatedAt — items are locked when invoice is locked
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+  @@map("invoice_items")
+}
+
+model InvoiceAdjustment {
+  id         String         @id @default(uuid())
+  clinicId   String
+  invoiceId  String // strict binding to single sequence invoice 
+  type       AdjustmentType
+  amount     Decimal        @db.Decimal(10, 2)
+  reason     String         @db.Text
+  approvedBy String // User.id
+  createdAt  DateTime       @default(now())
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([clinicId, invoiceId])
+  @@map("invoice_adjustments")
+}
+
+model Payment {
+  id            String        @id @default(uuid())
+  clinicId      String
+  invoiceId     String
+  amount        Decimal       @db.Decimal(10, 2)
+  method        PaymentMethod
+  status        PaymentStatus @default(PENDING)
+  referenceNo   String? // UPI txn ID, last 4 of card, etc.
+  idempotencyKey String? // Prevents double-charging
+  collectedById String // User.id of receptionist who collected
+  notes         String?
+  paidAt        DateTime?
+  refundedAt    DateTime?
+  refundReason  String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  // Relations
+  clinic  Clinic  @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@unique([clinicId, invoiceId, idempotencyKey])
+  @@index([clinicId, invoiceId])
+  @@index([clinicId, createdAt]) // revenue reporting
+  @@index([clinicId, status])
+  @@map("payments")
+}
+
+model FeeTemplate {
+  id          String         @id @default(uuid())
+  clinicId    String
+  name        String // "Standard Consultation", "Senior Doctor"
+  serviceType FeeServiceType
+  amount      Decimal        @db.Decimal(10, 2)
+  currency    String         @default("INR")
+  isDefault   Boolean        @default(false) // default template for this service type
+  isActive    Boolean        @default(true)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  clinic Clinic @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+
+  @@index([clinicId, serviceType, isActive])
+  @@map("fee_templates")
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DOMAIN: COMMUNICATION (Reminder Engine)
+// ═════════════════════════════════════════════════════════════════════════════
+
+model NotificationTemplate {
+  id           String                @id @default(uuid())
+  clinicId     String
+  eventType    NotificationEventType
+  channel      ReminderChannel
+  name         String
+  bodyTemplate String                @db.Text // uses {{patient_name}}, {{date}}, {{clinic_name}}
+  isActive     Boolean               @default(true)
+  isDefault    Boolean               @default(false) // system-provided default
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+
+  clinic Clinic @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+
+  // One active template per event type per channel per clinic
+  @@unique([clinicId, eventType, channel])
+  @@index([clinicId, isActive])
+  @@map("notification_templates")
+}
+
+model ReminderJob {
+  id            String                @id @default(uuid())
+  clinicId      String
+  patientId     String
+  followUpId    String? // set when triggered by FollowUpScheduled event
+  appointmentId String? // set when triggered by appointment reminder
+  eventType     NotificationEventType
+  channel       ReminderChannel
+  status        ReminderStatus        @default(PENDING)
+  scheduledFor  DateTime // exact datetime to dispatch
+  attempts      Int                   @default(0)
+  maxAttempts   Int                   @default(3)
+  lastError     String?
+  processedAt   DateTime?
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+
+  // Relations
+  clinic      Clinic       @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  patient     Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  followUp    FollowUp?    @relation(fields: [followUpId], references: [id])
+  messageLogs MessageLog[]
+
+  @@index([status, scheduledFor]) // primary worker dispatch query
+  @@index([clinicId, patientId])
+  @@index([followUpId])
+  @@index([appointmentId])
+  @@map("reminder_jobs")
+}
+
+model MessageLog {
+  id            String          @id @default(uuid())
+  clinicId      String
+  reminderJobId String
+  channel       ReminderChannel
+  recipient     String // E.164 phone or email address
+  messageBody   String          @db.Text
+  status        MessageStatus   @default(QUEUED)
+  providerRef   String? // Provider message ID (Twilio SID, Gupshup msgId, etc.)
+  provider      String? // "twilio" | "gupshup" | "msg91" | "resend"
+  sentAt        DateTime?
+  deliveredAt   DateTime?
+  readAt        DateTime?
+  failedAt      DateTime?
+  failureReason String?
+  createdAt     DateTime        @default(now())
+  // No updatedAt — append-only delivery log
+
+  clinic      Clinic      @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  reminderJob ReminderJob @relation(fields: [reminderJobId], references: [id], onDelete: Restrict)
+
+  @@index([reminderJobId])
+  @@index([clinicId, createdAt])
+  @@index([clinicId, status])
+  @@map("message_logs")
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DOMAIN: SUBSCRIPTION (SaaS Billing — NOT patient billing)
+// ═════════════════════════════════════════════════════════════════════════════
+
+model SubscriptionPlan {
+  id                    String   @id @default(uuid())
+  name                  String
+  tier                  PlanTier
+  isActive              Boolean  @default(true)
+  monthlyPriceINR       Decimal  @db.Decimal(10, 2)
+  annualPriceINR        Decimal  @db.Decimal(10, 2)
+  maxDoctors            Int // hard limit on doctor invites
+  maxPatientsPerMonth   Int? // null = unlimited
+  maxAppointmentsPerDay Int? // null = unlimited
+  hasWhatsAppReminders  Boolean  @default(true)
+  hasPrescriptionPdf    Boolean  @default(false)
+  hasAnalytics          Boolean  @default(false)
+  hasApiAccess          Boolean  @default(false)
+  trialDurationDays     Int      @default(14)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  subscriptions ClinicSubscription[]
+
+  @@map("subscription_plans")
+}
+
+model ClinicSubscription {
+  id                 String             @id @default(uuid())
+  clinicId           String             @unique // one subscription per clinic
+  planId             String
+  status             SubscriptionStatus @default(TRIAL)
+  trialEndsAt        DateTime?
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+  cancelledAt        DateTime?
+  suspendedAt        DateTime?
+  gracePeriodEndsAt  DateTime?
+  nextBillingDate    DateTime?
+  billingEmail       String // who receives SaaS invoices
+  billingContactName String?
+  internalNotes      String?            @db.Text // Super Admin notes
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  // Relations
+  clinic       Clinic               @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  plan         SubscriptionPlan     @relation(fields: [planId], references: [id], onDelete: Restrict)
+  transactions PaymentTransaction[]
+
+  @@index([status])
+  @@index([nextBillingDate])
+  @@map("clinic_subscriptions")
+}
+
+model PaymentTransaction {
+  id             String         @id @default(uuid())
+  clinicId       String // denormalized for query isolation
+  subscriptionId String
+  amount         Decimal        @db.Decimal(10, 2)
+  currency       String         @default("INR")
+  status         PaymentStatus
+  method         PaymentMethod?
+  referenceNo    String? // Razorpay payment ID, bank transfer ref, etc.
+  periodStart    DateTime? // billing period this payment covers
+  periodEnd      DateTime?
+  notes          String? // internal admin note
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  // Relations
+  clinic       Clinic             @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  subscription ClinicSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+
+  @@index([clinicId, createdAt])
+  @@index([subscriptionId])
+  @@index([status])
+  @@map("payment_transactions")
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DOMAIN: GOVERNANCE (Audit)
+// ═════════════════════════════════════════════════════════════════════════════
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DOMAIN: PLATFORM / SUPER ADMIN
+// ═════════════════════════════════════════════════════════════════════════════
+
+model AdminUser {
+  id           String    @id @default(uuid())
+  email        String    @unique
+  firstName    String
+  lastName     String
+  passwordHash String
+  role         AdminRole @default(SUPPORT)
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  // Relations
+  sessions AdminSession[]
+
+  // AdminUser is completely separate from User — no shared identity
+  @@index([email])
+  @@index([deletedAt])
+  @@map("admin_users")
+}
+
+model AdminSession {
+  id          String    @id @default(uuid())
+  adminUserId String
+  tokenHash   String    @unique
+  ipAddress   String?
+  userAgent   String?
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  adminUser AdminUser @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+
+  @@index([adminUserId])
+  @@index([tokenHash])
+  @@index([expiresAt])
+  @@map("admin_sessions")
+}
+
+model FeatureFlag {
+  id          String   @id @default(uuid())
+  key         String   @unique // "whatsapp_v2", "prescription_pdf", "analytics"
+  description String?
+  isGlobal    Boolean  @default(false) // if true, applies to all clinics
+  isEnabled   Boolean  @default(false) // global default state
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  clinicFlags ClinicFeatureFlag[]
+
+  @@map("feature_flags")
+}
+
+model ClinicFeatureFlag {
+  id        String    @id @default(uuid())
+  clinicId  String
+  flagId    String
+  isEnabled Boolean   @default(false)
+  enabledAt DateTime?
+  enabledBy String? // AdminUser.id who toggled this
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  clinic Clinic      @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  flag   FeatureFlag @relation(fields: [flagId], references: [id], onDelete: Restrict)
+
+  @@unique([clinicId, flagId])
+  @@index([clinicId])
+  @@map("clinic_feature_flags")
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DOMAIN: OUTBOX (Transactional Event Safety)
+// ═════════════════════════════════════════════════════════════════════════════
+
+model OutboxEvent {
+  id           String       @id @default(uuid())
+  eventName    String // "clinical.appointment.booked", "follow-up.scheduled", etc.
+  payload      Json // serialized typed event payload
+  status       OutboxStatus @default(PENDING)
+  attempts     Int          @default(0)
+  maxAttempts  Int          @default(5)
+  lastError    String?
+  processedAt  DateTime?
+  scheduledFor DateTime     @default(now()) // supports delayed retry
+  createdAt    DateTime     @default(now())
+  // No updatedAt — status transitions only; no structural updates
+
+  @@index([status, scheduledFor]) // primary outbox processor query
+  @@index([eventName])
+  @@map("outbox_events")
+}
+
+enum AuditActorType {
+  USER // A clinic member (receptionist, doctor, owner, admin)
+  ADMIN_USER // A Super Admin performing a platform action
+  SYSTEM // An automated worker, BullMQ job, or system process
+}
+
+enum AuditEntityType {
+  USER
+  CLINIC
+  CLINIC_MEMBER
+  CLINIC_SETTINGS
+  DOCTOR_PROFILE
+  PATIENT
+  VITAL_RECORD
+  APPOINTMENT
+  QUEUE_ENTRY
+  CONSULTATION
+  CONSULTATION_AMENDMENT
+  PRESCRIPTION
+  FOLLOW_UP
+  INVOICE
+  INVOICE_ITEM
+  PAYMENT
+  REMINDER_JOB
+  SUBSCRIPTION
+  FEATURE_FLAG
+  INVITE_TOKEN
+  AUDIT_LOG // for admin viewing/exporting audit logs (meta-audit)
+}
+
+enum AuditAction {
+  PATIENT_CREATED
+  PATIENT_UPDATED
+  PATIENT_SOFT_DELETED
+  PATIENT_RESTORED
+
+  APPOINTMENT_BOOKED
+  APPOINTMENT_RESCHEDULED
+  APPOINTMENT_CANCELLED
+  APPOINTMENT_CHECKED_IN
+  APPOINTMENT_IN_CONSULTATION
+  APPOINTMENT_COMPLETED
+  APPOINTMENT_NO_SHOW
+
+  CONSULTATION_STARTED
+  CONSULTATION_COMPLETED
+  CONSULTATION_AMENDED
+
+  PRESCRIPTION_ISSUED
+  PRESCRIPTION_SOFT_DELETED
+
+  FOLLOW_UP_SCHEDULED
+  FOLLOW_UP_CANCELLED
+  FOLLOW_UP_COMPLETED
+  FOLLOW_UP_MARKED_MISSED
+
+  INVOICE_CREATED
+  INVOICE_ISSUED
+  INVOICE_VOIDED
+  PAYMENT_RECORDED
+  PAYMENT_REFUNDED
+
+  MEMBER_INVITED
+  MEMBER_JOINED
+  MEMBER_REVOKED
+  MEMBER_ROLE_CHANGED
+  MEMBER_REACTIVATED
+
+  CLINIC_CREATED
+  CLINIC_SETTINGS_UPDATED
+  CLINIC_LOGO_UPDATED
+
+  SUBSCRIPTION_TRIAL_STARTED
+  SUBSCRIPTION_ACTIVATED
+  SUBSCRIPTION_PLAN_UPGRADED
+  SUBSCRIPTION_PLAN_DOWNGRADED
+  SUBSCRIPTION_SUSPENDED
+  SUBSCRIPTION_CANCELLED
+  SUBSCRIPTION_REINSTATED
+
+  ADMIN_IMPERSONATION_STARTED
+  ADMIN_IMPERSONATION_ENDED
+  ADMIN_SUBSCRIPTION_OVERRIDE
+  ADMIN_CLINIC_SOFT_DELETED
+
+  DATA_EXPORT_REQUESTED
+  DATA_EXPORT_COMPLETED
+  FEATURE_FLAG_TOGGLED
+
+  USER_PASSWORD_CHANGED
+  USER_MFA_ENABLED
+  USER_MFA_DISABLED
+}
+
+model AuditLog {
+  id         String          @id @default(uuid())
+  clinicId   String?
+  actorId    String
+  actorType  AuditActorType
+  actorRole  String
+  action     AuditAction
+  entityType AuditEntityType
+  entityId   String
+  before     Json?
+  after      Json?
+  ipAddress  String?
+  userAgent  String?
+  metadata   Json?
+  createdAt  DateTime        @default(now())
+  Clinic     Clinic?         @relation(fields: [clinicId], references: [id])
+
+  @@index([clinicId, createdAt])
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
+  @@index([action])
+  @@index([actorType])
+  @@map("audit_logs")
+}
+
+model ClinicReadiness {
+  id                    String   @id @default(uuid())
+  clinicId              String   @unique
+  championAssigned      Boolean  @default(false)
+  emergencyBinderReady  Boolean  @default(false)
+  fallbackSyncTested    Boolean  @default(false)
+  inviteLifecycleDone   Boolean  @default(false)
+  staffTrained          Boolean  @default(false)
+  paymentFlowTested     Boolean  @default(false)
+  isLive                Boolean  @default(false)
+
+  clinic                Clinic   @relation(fields: [clinicId], references: [id])
+}
+
+enum IncidentSeverity {
+  SEV_1
+  SEV_2
+  SEV_3
+}
+
+enum IncidentStatus {
+  INVESTIGATING
+  IDENTIFIED
+  MITIGATED
+  RESOLVED
+  CLOSED
+}
+
+model Incident {
+  id               String   @id @default(uuid())
+  clinicId         String
+  severity         IncidentSeverity
+  status           IncidentStatus   @default(INVESTIGATING)
+  title            String
+  description      String
+  blastRadius      String?
+  createdAt        DateTime @default(now())
+  resolvedAt       DateTime?
+  closedAt         DateTime?
+  postmortem       Postmortem?
+
+  clinic           Clinic   @relation(fields: [clinicId], references: [id])
+}
+
+model Postmortem {
+  id                  String   @id @default(uuid())
+  incidentId          String   @unique
+  rca                 String
+  timeline            String
+  monitoringFailure   String
+  preventativeActions String
+  ownerId             String
+  dueDate             DateTime
+  completed           Boolean  @default(false)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  incident            Incident @relation(fields: [incidentId], references: [id])
+}
+
+model SyncBackProcedure {
+  id               String   @id @default(uuid())
+  clinicId         String
+  executedBy       String
+  paperRecordsCount Int
+  syncStartTime    DateTime
+  syncEndTime      DateTime?
+  status           String   @default("PENDING")
+  verificationNotes String?
+  createdAt        DateTime @default(now())
+
+  clinic           Clinic   @relation(fields: [clinicId], references: [id])
+}
+
+enum PilotStatus {
+  QUALIFYING
+  DISQUALIFIED
+  ACTIVE
+  CONVERTED
+  CHURNED
+}
+
+model ClinicPilot {
+  id                    String   @id @default(uuid())
+  clinicId              String   @unique
+  status                PilotStatus @default(QUALIFYING)
+  
+  ownerWillingROI       Boolean  @default(false)
+  hasChampion           Boolean  @default(false)
+  opdSizeValid          Boolean  @default(false)
+  leakageAdmitted       Boolean  @default(false)
+  freeForeverExpected   Boolean  @default(false)
+
+  startDate             DateTime?
+  endDate               DateTime?
+  
+  appointmentsRecovered Int      @default(0)
+  revenueRecovered      Decimal  @default(0.00)
+  duesRecovered         Decimal  @default(0.00)
+  courtesyLeakageReduced Decimal @default(0.00)
+
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  
+  clinic                Clinic   @relation(fields: [clinicId], references: [id])
+}
+
+enum ReferralStatus {
+  PENDING
+  CONTACTED
+  DEMO_SCHEDULED
+  PILOT_STARTED
+  CONVERTED
+  LOST
+}
+
+model Referral {
+  id                    String   @id @default(uuid())
+  sourceClinicId        String   
+  referredName          String
+  referredContact       String
+  notes                 String?
+  status                ReferralStatus @default(PENDING)
+  waiveSetupFee         Boolean  @default(false)
+
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  sourceClinic          Clinic   @relation(fields: [sourceClinicId], references: [id])
+}

@@ -1,0 +1,225 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ─── Design System Foundation ──────────────────────────────── */
+
+:root {
+  --surface-0: #08090c;
+  --surface-1: #0e1016;
+  --surface-2: #141720;
+  --surface-3: #1c2030;
+  --border: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.12);
+  --accent: #3b82f6;
+  --accent-muted: rgba(59, 130, 246, 0.15);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #475569;
+  --success: #10b981;
+  --warning: #f59e0b;
+  --danger: #ef4444;
+  --sidebar-width: 240px;
+  --sidebar-collapsed-width: 60px;
+  --topnav-height: 56px;
+}
+
+/* ─── Base Reset ─────────────────────────────────────────────── */
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  background-color: var(--surface-0);
+  color: var(--text-primary);
+  min-height: 100dvh;
+  overflow-x: hidden;
+}
+
+/* ─── Custom Scrollbar ───────────────────────────────────────── */
+
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 2px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+/* ─── Glass Components ───────────────────────────────────────── */
+
+@layer components {
+
+  .glass-card {
+    @apply bg-surface-1 border border-border rounded-xl shadow-glass;
+    background: linear-gradient(135deg, rgba(20, 23, 32, 0.9), rgba(14, 16, 22, 0.95));
+    backdrop-filter: blur(12px);
+  }
+
+  .glass-panel {
+    @apply bg-surface-2 border border-border rounded-lg shadow-glass-sm;
+  }
+
+  /* ─── Sidebar ──────────────────────────────────── */
+
+  .sidebar {
+    width: var(--sidebar-width);
+    background: linear-gradient(180deg, var(--surface-1) 0%, rgba(8,9,12,0.98) 100%);
+    border-right: 1px solid var(--border);
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    transition: width 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+    overflow: hidden;
+  }
+
+  .sidebar.collapsed {
+    width: var(--sidebar-collapsed-width);
+  }
+
+  .sidebar-item {
+    @apply flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium
+           text-text-secondary transition-all duration-150 cursor-pointer mx-2;
+  }
+
+  .sidebar-item:hover {
+    @apply bg-surface-3 text-text-primary;
+  }
+
+  .sidebar-item.active {
+    background: var(--accent-muted);
+    color: var(--accent);
+    border: 1px solid rgba(59, 130, 246, 0.2);
+  }
+
+  /* ─── Typography ───────────────────────────────── */
+
+  .heading-1 { @apply text-2xl font-semibold tracking-tight text-text-primary; }
+  .heading-2 { @apply text-xl font-semibold tracking-tight text-text-primary; }
+  .heading-3 { @apply text-base font-semibold text-text-primary; }
+  .label { @apply text-xs font-medium uppercase tracking-wider text-text-muted; }
+  .body-sm { @apply text-sm text-text-secondary; }
+
+  /* ─── Buttons ──────────────────────────────────── */
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2.5
+           bg-accent text-white text-sm font-semibold rounded-lg
+           hover:bg-accent-soft active:scale-95
+           transition-all duration-150 focus:outline-none focus:ring-2
+           focus:ring-accent/40 disabled:opacity-40 disabled:cursor-not-allowed;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2.5
+           bg-surface-3 text-text-primary text-sm font-medium rounded-lg
+           border border-border hover:border-border-strong hover:bg-surface-2
+           active:scale-95 transition-all duration-150 focus:outline-none;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 px-3 py-2
+           text-text-secondary text-sm font-medium rounded-lg
+           hover:bg-surface-3 hover:text-text-primary
+           active:scale-95 transition-all duration-150 focus:outline-none;
+  }
+
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2.5
+           bg-status-danger-bg text-status-danger text-sm font-semibold rounded-lg
+           border border-status-danger/20 hover:bg-status-danger/20
+           active:scale-95 transition-all duration-150 focus:outline-none;
+  }
+
+  /* ─── Input ────────────────────────────────────── */
+
+  .input-field {
+    @apply w-full bg-surface-2 border border-border text-text-primary text-sm
+           px-3.5 py-2.5 rounded-lg placeholder:text-text-muted
+           focus:outline-none focus:border-accent/60 focus:ring-1 focus:ring-accent/20
+           transition-all duration-150;
+  }
+
+  .input-label {
+    @apply block text-xs font-medium text-text-secondary mb-1.5;
+  }
+
+  /* ─── Status Badges ────────────────────────────── */
+
+  .badge {
+    @apply inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full
+           text-xs font-semibold uppercase tracking-wide;
+  }
+
+  .badge-success { @apply badge bg-status-success-bg text-status-success; }
+  .badge-warning { @apply badge bg-status-warning-bg text-status-warning; }
+  .badge-danger  { @apply badge bg-status-danger-bg text-status-danger; }
+  .badge-info    { @apply badge bg-status-info-bg text-status-info; }
+  .badge-muted   { @apply badge bg-surface-3 text-text-muted; }
+
+  /* ─── Metric Blocks ────────────────────────────── */
+
+  .metric-card {
+    @apply glass-card p-5 flex flex-col gap-1;
+  }
+
+  .metric-value {
+    @apply text-3xl font-bold tracking-tight text-text-primary;
+  }
+
+  .metric-label {
+    @apply text-xs font-medium uppercase tracking-wider text-text-muted;
+  }
+
+  .metric-delta-up   { @apply text-xs font-medium text-status-success; }
+  .metric-delta-down { @apply text-xs font-medium text-status-danger; }
+
+  /* ─── Skeleton ─────────────────────────────────── */
+
+  .skeleton {
+    @apply rounded-md bg-surface-3 animate-pulse;
+  }
+
+  /* ─── Queue Chips ──────────────────────────────── */
+
+  .queue-chip {
+    @apply inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md
+           text-xs font-medium border;
+  }
+
+  .queue-chip-pending  { @apply queue-chip bg-status-warning-bg text-status-warning border-status-warning/20; }
+  .queue-chip-active   { @apply queue-chip bg-status-info-bg text-status-info border-status-info/20; }
+  .queue-chip-done     { @apply queue-chip bg-status-success-bg text-status-success border-status-success/20; }
+  .queue-chip-failed   { @apply queue-chip bg-status-danger-bg text-status-danger border-status-danger/20; }
+
+}
+
+/* ─── Framer Motion Helpers ──────────────────────────────────── */
+
+.page-enter { opacity: 0; transform: translateY(6px); }
+.page-visible { opacity: 1; transform: translateY(0); }
+
+/* ─── Selection ──────────────────────────────────────────────── */
+
+::selection {
+  background: rgba(59, 130, 246, 0.25);
+  color: #f1f5f9;
+}

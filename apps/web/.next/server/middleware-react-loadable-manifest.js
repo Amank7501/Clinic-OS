@@ -1,0 +1,1 @@
+self.__REACT_LOADABLE_MANIFEST="{\"app\\\\receptionist\\\\billing\\\\[id]\\\\page.tsx -> sonner\":{\"id\":\"app\\\\receptionist\\\\billing\\\\[id]\\\\page.tsx -> sonner\",\"files\":[]},\"app\\\\receptionist\\\\patients\\\\page.tsx -> sonner\":{\"id\":\"app\\\\receptionist\\\\patients\\\\page.tsx -> sonner\",\"files\":[]}}"

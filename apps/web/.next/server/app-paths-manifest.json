@@ -1,0 +1,9 @@
+{
+  "/(auth)/login/page": "app/(auth)/login/page.js",
+  "/owner/analytics/page": "app/owner/analytics/page.js",
+  "/super-admin/page": "app/super-admin/page.js",
+  "/super-admin/founder/page": "app/super-admin/founder/page.js",
+  "/super-admin/launch/page": "app/super-admin/launch/page.js",
+  "/receptionist/recovery/page": "app/receptionist/recovery/page.js",
+  "/receptionist/dashboard/page": "app/receptionist/dashboard/page.js"
+}

@@ -1,0 +1,2 @@
+-- AlterEnum
+ALTER TYPE "ReminderChannel" ADD VALUE 'RECEPTIONIST_CALL';
